@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI IDS/IPS Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="header">
+    <h1>AI-Driven Network Intrusion Detection & Auto-Blocking Firewall</h1>
+    <p class="subtitle">
+      Windows 11 IDS/IPS | Auto-Block: <strong>{{ "On" if auto_block else "Off" }}</strong> |
+      Interface: <strong>{{ interface }}</strong>
+    </p>
+  </header>
+
+  <main class="layout">
+    <section class="card card-wide">
+      <h2>Runtime Status</h2>
+      <div class="grid">
+        <div class="metric"><span>Engine</span><strong id="m-running">-</strong></div>
+        <div class="metric"><span>Admin Privileges</span><strong id="m-admin">-</strong></div>
+        <div class="metric"><span>Total Packets</span><strong id="m-total">0</strong></div>
+        <div class="metric"><span>Packets/sec</span><strong id="m-pps">0</strong></div>
+        <div class="metric"><span>Unique Source IPs</span><strong id="m-sources">0</strong></div>
+        <div class="metric"><span>Total Alerts</span><strong id="m-alerts">0</strong></div>
+        <div class="metric"><span>Blocked IPs</span><strong id="m-blocked">0</strong></div>
+        <div class="metric"><span>Last Packet (UTC)</span><strong id="m-last-packet">-</strong></div>
+      </div>
+      <div class="split">
+        <div>
+          <h3>Protocol Counts</h3>
+          <ul class="protocol-list">
+            <li>TCP <strong id="m-tcp">0</strong></li>
+            <li>UDP <strong id="m-udp">0</strong></li>
+            <li>ICMP <strong id="m-icmp">0</strong></li>
+            <li>Other <strong id="m-other">0</strong></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Top Source IPs</h3>
+          <table>
+            <thead><tr><th>IP</th><th>Packets</th></tr></thead>
+            <tbody id="top-sources"><tr><td colspan="2">No traffic yet</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Recent Alerts</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Time (UTC)</th>
+            <th>Type</th>
+            <th>Severity</th>
+            <th>Source IP</th>
+            <th>Details</th>
+            <th>Blocked</th>
+          </tr>
+        </thead>
+        <tbody id="alerts-table">
+          <tr><td colspan="6">No alerts yet</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Blocked IPs</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>IP</th>
+            <th>Blocked At (UTC)</th>
+            <th>Reason</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="blocked-table">
+          <tr><td colspan="4">No blocked IPs</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <small>DB: {{ db_path }} | Packet logging: {{ "On" if packet_logging else "Off" }}</small>
+  </footer>
+
+  <script>
+    function text(id, value) {
+      document.getElementById(id).textContent = value;
+    }
+
+    function formatIso(value) {
+      if (!value) return "-";
+      return value.replace("T", " ").replace("+00:00", "Z");
+    }
+
+    async function fetchJson(url, options) {
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        throw new Error(`Request failed: ${url}`);
+      }
+      return response.json();
+    }
+
+    function renderTopSources(items) {
+      const target = document.getElementById("top-sources");
+      if (!items || items.length === 0) {
+        target.innerHTML = `<tr><td colspan="2">No traffic yet</td></tr>`;
+        return;
+      }
+      target.innerHTML = items.map(row =>
+        `<tr><td>${row.ip}</td><td>${row.packets}</td></tr>`
+      ).join("");
+    }
+
+    function renderAlerts(items) {
+      const target = document.getElementById("alerts-table");
+      if (!items || items.length === 0) {
+        target.innerHTML = `<tr><td colspan="6">No alerts yet</td></tr>`;
+        return;
+      }
+      target.innerHTML = items.map(row => `
+        <tr>
+          <td>${formatIso(row.created_at)}</td>
+          <td>${row.attack_type}</td>
+          <td><span class="badge ${row.severity.toLowerCase()}">${row.severity}</span></td>
+          <td>${row.src_ip}</td>
+          <td>${row.details}</td>
+          <td>${row.blocked ? "Yes" : "No"}</td>
+        </tr>
+      `).join("");
+    }
+
+    function renderBlocked(items) {
+      const target = document.getElementById("blocked-table");
+      if (!items || items.length === 0) {
+        target.innerHTML = `<tr><td colspan="4">No blocked IPs</td></tr>`;
+        return;
+      }
+      target.innerHTML = items.map(row => `
+        <tr>
+          <td>${row.ip}</td>
+          <td>${formatIso(row.blocked_at)}</td>
+          <td>${row.reason}</td>
+          <td><button onclick="unblockIp('${row.ip}')">Unblock</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function refreshStatus() {
+      const data = await fetchJson("/api/status");
+      const m = data.metrics;
+      text("m-running", data.running ? "Running" : "Stopped");
+      text("m-admin", data.admin ? "Yes" : "No");
+      text("m-total", m.total_packets);
+      text("m-pps", m.packets_per_second.toFixed(0));
+      text("m-sources", m.unique_sources);
+      text("m-alerts", m.alerts_total);
+      text("m-blocked", m.blocked_total);
+      text("m-last-packet", formatIso(data.last_packet_at));
+      text("m-tcp", m.tcp_packets);
+      text("m-udp", m.udp_packets);
+      text("m-icmp", m.icmp_packets);
+      text("m-other", m.other_packets);
+      renderTopSources(m.top_sources || []);
+    }
+
+    async function refreshAlerts() {
+      const data = await fetchJson("/api/alerts?limit=30");
+      renderAlerts(data.alerts || []);
+    }
+
+    async function refreshBlocked() {
+      const data = await fetchJson("/api/blocked?limit=100");
+      renderBlocked(data.blocked_ips || []);
+    }
+
+    async function unblockIp(ip) {
+      try {
+        const result = await fetchJson("/api/unblock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ip })
+        });
+        if (!result.success) {
+          alert(result.message || "Unable to unblock IP.");
+        }
+      } catch (err) {
+        alert(`Failed to unblock IP ${ip}`);
+      }
+      await refreshBlocked();
+      await refreshStatus();
+    }
+
+    async function refreshAll() {
+      try {
+        await Promise.all([refreshStatus(), refreshAlerts(), refreshBlocked()]);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    refreshAll();
+    setInterval(refreshAll, 2000);
+  </script>
+</body>
+</html>
